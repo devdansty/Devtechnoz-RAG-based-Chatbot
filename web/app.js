@@ -10,10 +10,6 @@ const status = document.createElement("div");
 const conversation = [];
 const conversationStorageKey = "devtechnoz-chat-conversation-id";
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const acknowledgmentPattern =
-  /^(?:yes|yeah|yep|sure|ok(?:ay)?|alright|no|nope)(?:\s*,?\s*please)?[.!?]*$|^(?:thanks|thank you|go ahead|please do|that works|sounds good)[.!?]*$/i;
-const greetingPattern =
-  /^(?:hi|hello|hey|good morning|good afternoon|good evening)[.!?]*$/i;
 let conversationId = localStorage.getItem(conversationStorageKey);
 if (!conversationId || !uuidPattern.test(conversationId)) {
   conversationId = crypto.randomUUID();
@@ -72,142 +68,124 @@ function addMessage(role, text) {
 }
 
 function renderContactLinks(bubble, text, question) {
-  const phonePattern = /(?:\+?92[\s().-]*309[\s().-]*1404[\s().-]*002)/gi;
-  const hasWhatsAppNumber = phonePattern.test(text);
-  phonePattern.lastIndex = 0;
-  const displayText = hasWhatsAppNumber
-    ? text
-        .replace(phonePattern, "")
-        .replace(/\bat\s*(?=[,.;!?]|$)/gi, "")
-        .replace(/\s+([,.;!?])/g, "$1")
-    : text;
-  const emailPattern = /\b(?:info|contact)@devtechnoz\.com\b/gi;
+  const contactPattern =
+    /(?:\+?92[\s().-]*309[\s().-]*1404[\s().-]*002|\b(?:info|contact)@devtechnoz\.com\b)/gi;
   let cursor = 0;
   bubble.replaceChildren();
 
-  for (const match of displayText.matchAll(emailPattern)) {
+  for (const match of text.matchAll(contactPattern)) {
     const contact = match[0];
     const start = match.index;
-    bubble.append(document.createTextNode(displayText.slice(cursor, start)));
+    bubble.append(document.createTextNode(text.slice(cursor, start)));
 
     const link = document.createElement("a");
     link.textContent = contact;
-    link.href = `mailto:${contact}`;
+    if (contact.includes("@")) {
+      link.href = `mailto:${contact}`;
+    } else {
+      configureWhatsAppLink(link, bubble);
+    }
     bubble.append(link);
     cursor = start + contact.length;
   }
 
-  bubble.append(document.createTextNode(displayText.slice(cursor)));
-  appendWhatsAppHandoff(bubble, text, question, hasWhatsAppNumber);
+  bubble.append(document.createTextNode(text.slice(cursor)));
+  appendWhatsAppHandoff(bubble, text, question);
 }
 
-function appendWhatsAppHandoff(bubble, text, question, hasWhatsAppNumber) {
+function whatsappUrl(message) {
+  return `https://wa.me/923091404002?text=${encodeURIComponent(message)}`;
+}
+
+function fallbackWhatsAppMessage() {
+  return "Hi, I have a few questions about my recent conversation. Could someone from DevTechNoz help me with the next steps?";
+}
+
+async function requestWhatsAppMessage() {
+  const response = await fetch("/api/chat/handoff", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ history: recentHistory() }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload.error || `WhatsApp message request failed (${response.status}).`);
+  }
+  if (typeof payload.message !== "string" || !payload.message.trim()) {
+    throw new Error("The server returned an invalid WhatsApp message.");
+  }
+  return payload.message.trim();
+}
+
+function showWhatsAppNotice(bubble, message) {
+  let notice = bubble.querySelector(".whatsapp-handoff-notice");
+  if (!notice) {
+    notice = document.createElement("span");
+    notice.className = "whatsapp-handoff-notice";
+    bubble.append(notice);
+  }
+  notice.textContent = message;
+}
+
+function configureWhatsAppLink(link, bubble) {
+  link.href = whatsappUrl(fallbackWhatsAppMessage());
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.addEventListener("click", async (event) => {
+    if (link.dataset.whatsappReady === "true") return;
+    event.preventDefault();
+    if (link.dataset.whatsappRequesting === "true") return;
+
+    const whatsappWindow = window.open("about:blank", "_blank");
+    if (!whatsappWindow) {
+      link.dataset.whatsappReady = "true";
+      showWhatsAppNotice(
+        bubble,
+        "Your browser blocked the new tab. Click the WhatsApp link again to open a basic message.",
+      );
+      return;
+    }
+
+    whatsappWindow.opener = null;
+    const originalText = link.textContent;
+    link.dataset.whatsappRequesting = "true";
+    link.setAttribute("aria-busy", "true");
+    if (link.classList.contains("whatsapp-handoff-button")) {
+      link.textContent = "Preparing WhatsApp message...";
+    }
+    try {
+      link.href = whatsappUrl(await requestWhatsAppMessage());
+      if (!whatsappWindow.closed) whatsappWindow.location.href = link.href;
+      link.dataset.whatsappReady = "true";
+    } catch (error) {
+      console.error("Could not personalize the WhatsApp message:", error);
+      if (!whatsappWindow.closed) whatsappWindow.location.href = link.href;
+      link.dataset.whatsappReady = "true";
+      showWhatsAppNotice(
+        bubble,
+        "A personalized message could not be prepared. WhatsApp opened with a basic message instead.",
+      );
+    } finally {
+      link.dataset.whatsappRequesting = "false";
+      link.removeAttribute("aria-busy");
+      link.textContent = originalText;
+    }
+  });
+}
+
+function appendWhatsAppHandoff(bubble, text, question) {
   const mentionsPerson = /\b(?:real person|human(?: agent| support)?|live agent|representative|support team|someone from our team|our team)\b/i.test(text);
   const mentionsContact = /\b(?:WhatsApp|talk|speak|chat|connect|continue|message|contact|reach out)\b/i.test(text);
-  const mentionsWhatsAppOffer = /\bWhatsApp\b/i.test(text) && /\b(?:connect|continue|message|contact|reach out|schedule|call)\b/i.test(text);
-  if (
-    (!hasWhatsAppNumber && !mentionsWhatsAppOffer && !(mentionsPerson && mentionsContact)) ||
-    !hasExplicitHandoffIntent(question)
-  ) {
-    return;
-  }
+  const includesBusinessWhatsApp = /\bWhatsApp\b/i.test(text)
+    && /\+?92[\s().-]*309[\s().-]*1404[\s().-]*002/.test(text);
+  if (!question || ((!mentionsPerson || !mentionsContact) && !includesBusinessWhatsApp)) return;
 
-  const button = document.createElement("button");
-  button.type = "button";
+  const button = document.createElement("a");
   button.className = "whatsapp-handoff-button";
-  button.disabled = true;
-  button.textContent = "Preparing a WhatsApp message...";
+  button.textContent = "Continue on WhatsApp with a real person";
   button.setAttribute("aria-label", "Continue this conversation on WhatsApp with a real person");
+  configureWhatsAppLink(button, bubble);
   bubble.append(button);
-  button.addEventListener("click", () => void prepareWhatsAppMessage(button));
-  void prepareWhatsAppMessage(button);
-}
-
-function hasExplicitHandoffIntent(question) {
-  const normalizedQuestion = question.trim();
-  if (
-    /^(?:whatsapp|a real person|real person|a person|person|someone|human|human agent|representative|support team|our team)[.!?]*$/i.test(
-      normalizedQuestion,
-    )
-  ) {
-    return true;
-  }
-
-  const directRequest =
-    /\b(?:i want|i need|i(?:'d| would) like|please|can i|could i|can you|could you|connect me|put me in touch|talk to|speak to|chat with|message your|contact your|call)\b[\s\S]{0,100}\b(?:whatsapp|person|human(?: agent| support)?|live agent|representative|support team|your team|someone)\b/i;
-  const directWhatsAppRequest =
-    /\bwhatsapp\b/i.test(normalizedQuestion) &&
-    /\b(?:want|need|please|send|message|contact|connect|use|number)\b/i.test(
-      normalizedQuestion,
-    );
-  if (directRequest.test(normalizedQuestion) || directWhatsAppRequest) return true;
-  if (!acknowledgmentPattern.test(normalizedQuestion)) return false;
-
-  const previousAssistant = conversation
-    .slice(0, -2)
-    .reverse()
-    .find(([role]) => role === "assistant")?.[1];
-  if (!previousAssistant) return false;
-
-  const previousQuestions = [...previousAssistant.matchAll(/[^?]*\?/g)];
-  const lastQuestion = previousQuestions.length
-    ? previousQuestions[previousQuestions.length - 1][0]
-    : "";
-  return (
-    /\b(?:would you like|do you want|should i|can i|could i|may i)\b/i.test(lastQuestion) &&
-    /\b(?:real person|person|human|agent|representative|support team|our team|someone|whatsapp)\b/i.test(lastQuestion) &&
-    /\b(?:connect|talk|speak|chat|contact|message)\b/i.test(lastQuestion) &&
-    !/\bor\b/i.test(lastQuestion)
-  );
-}
-
-async function prepareWhatsAppMessage(button) {
-  const previousError = button.nextElementSibling;
-  if (previousError?.classList.contains("whatsapp-handoff-error")) {
-    previousError.remove();
-  }
-  button.disabled = true;
-  button.textContent = "Preparing a WhatsApp message...";
-
-  try {
-    const response = await fetch("/api/whatsapp-message", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ history: recentHistory() }),
-    });
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new Error(
-        payload.error || `WhatsApp message request failed (${response.status}).`,
-      );
-    }
-    if (typeof payload.message !== "string" || !payload.message.trim()) {
-      throw new Error("The server returned an empty WhatsApp message.");
-    }
-
-    const link = document.createElement("a");
-    link.className = "whatsapp-handoff-button";
-    link.href = `https://wa.me/923091404002?text=${encodeURIComponent(payload.message.trim())}`;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    link.textContent = "Continue on WhatsApp with a real person";
-    link.setAttribute(
-      "aria-label",
-      "Continue this conversation on WhatsApp with a real person",
-    );
-    button.replaceWith(link);
-  } catch (error) {
-    button.disabled = false;
-    button.textContent = "Retry WhatsApp message";
-    const errorMessage = document.createElement("span");
-    errorMessage.className = "whatsapp-handoff-error";
-    errorMessage.setAttribute("role", "alert");
-    errorMessage.textContent =
-      error instanceof Error
-        ? `Couldn't prepare the message. ${error.message}`
-        : "Couldn't prepare the message. Please try again.";
-    button.after(errorMessage);
-  }
 }
 
 async function restoreSavedConversation() {
