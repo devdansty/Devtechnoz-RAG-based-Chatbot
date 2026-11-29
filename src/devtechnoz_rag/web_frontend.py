@@ -28,11 +28,7 @@ from .chat_history_store import (
     save_exchange,
 )
 from .paths import PROJECT_ROOT, WEB_DIR
-from .rag_chat import (
-    generate_whatsapp_message,
-    has_explicit_handoff_intent,
-    stream_answer,
-)
+from .rag_chat import generate_whatsapp_handoff_message, stream_answer
 
 
 MAX_REQUEST_BYTES = 32_000
@@ -156,14 +152,14 @@ class ChatRequestHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
-        if path == "/api/whatsapp-message":
-            self._post_whatsapp_message()
+        if path == "/api/chat/handoff":
+            self._post_whatsapp_handoff()
             return
         if path != "/api/chat":
             self._send_json(404, {"error": "Not found."})
             return
 
-        payload = self._read_json_object()
+        payload = self._read_json_payload()
         if payload is None:
             return
 
@@ -227,7 +223,25 @@ class ChatRequestHandler(SimpleHTTPRequestHandler):
         ) as error:
             self._send_event("error", {"message": str(error)})
 
-    def _read_json_object(self) -> dict[str, Any] | None:
+    def _post_whatsapp_handoff(self) -> None:
+        payload = self._read_json_payload()
+        if payload is None:
+            return
+        history, history_error = self._parse_history(payload.get("history", []))
+        if history_error is not None:
+            self._send_json(400, {"error": history_error})
+            return
+        if not history:
+            self._send_json(400, {"error": "Conversation history is required."})
+            return
+        try:
+            message = generate_whatsapp_handoff_message(history)
+        except (GroqError, ValueError, RuntimeError) as error:
+            self._send_json(502, {"error": str(error)})
+            return
+        self._send_json(200, {"message": message})
+
+    def _read_json_payload(self) -> dict[str, Any] | None:
         try:
             content_length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -249,35 +263,6 @@ class ChatRequestHandler(SimpleHTTPRequestHandler):
             self._send_json(400, {"error": "Request body must be an object."})
             return None
         return payload
-
-    def _post_whatsapp_message(self) -> None:
-        payload = self._read_json_object()
-        if payload is None:
-            return
-        history, history_error = self._parse_history(payload.get("history", []))
-        if history_error is not None:
-            self._send_json(400, {"error": history_error})
-            return
-        if not has_explicit_handoff_intent(history):
-            self._send_json(
-                400,
-                {"error": "Choose a human handoff before preparing a WhatsApp message."},
-            )
-            return
-        try:
-            message = generate_whatsapp_message(history)
-        except (GroqError, RuntimeError, ValueError) as error:
-            self._send_json(
-                502,
-                {
-                    "error": (
-                        "Could not draft a WhatsApp message. Please try again. "
-                        f"Details: {error}"
-                    )
-                },
-            )
-            return
-        self._send_json(200, {"message": message})
 
     def _get_chat_history(self) -> None:
         conversation_id = self._conversation_id(
