@@ -105,6 +105,38 @@ class WebFrontendTests(unittest.TestCase):
             ]
         )
 
+    def test_email_handoff_generates_subject_and_body(self) -> None:
+        server_url = self._start_server()
+        history = [
+            ["human", "I need a CRM for twelve sales team members."],
+        ]
+        request = Request(
+            f"{server_url}/api/chat/email-handoff",
+            data=json.dumps({"history": history}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with patch(
+            "devtechnoz_rag.web_frontend.generate_email_handoff",
+            return_value={
+                "subject": "CRM inquiry for a 12 person sales team",
+                "body": "Hi, I need a CRM for twelve sales team members.",
+            },
+        ) as generate_email:
+            with urlopen(request, timeout=5) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+
+        self.assertEqual(
+            payload,
+            {
+                "subject": "CRM inquiry for a 12 person sales team",
+                "body": "Hi, I need a CRM for twelve sales team members.",
+            },
+        )
+        generate_email.assert_called_once_with(
+            [("human", "I need a CRM for twelve sales team members.")]
+        )
+
     def test_whatsapp_handoff_rejects_invalid_history(self) -> None:
         server_url = self._start_server()
         request = Request(

@@ -17,6 +17,7 @@ from devtechnoz_rag.conversation_history import (
 from devtechnoz_rag.paths import PROJECT_ROOT
 from devtechnoz_rag.rag_chat import (
     DEFAULT_MODEL,
+    generate_email_handoff,
     generate_whatsapp_handoff_message,
     stream_answer,
 )
@@ -72,7 +73,7 @@ class ConversationHistoryTests(unittest.TestCase):
         )
         self.assertEqual(
             {key: value for key, value in call_kwargs.items() if key != "api_key"},
-            {"model": "test-model", "max_tokens": 1200, "streaming": True},
+            {"model": "test-model", "max_tokens": 1800, "streaming": True},
         )
 
     def test_groq_client_uses_supported_default_model(self) -> None:
@@ -118,11 +119,38 @@ class ConversationHistoryTests(unittest.TestCase):
         )
         call_kwargs = chat_groq.call_args.kwargs
         self.assertEqual(call_kwargs["model"], DEFAULT_MODEL)
-        self.assertEqual(call_kwargs["max_tokens"], 700)
+        self.assertEqual(call_kwargs["max_tokens"], 1200)
         self.assertFalse(call_kwargs["streaming"])
         system_prompt, transcript = chat_groq.return_value.invoke.call_args.args[0]
         self.assertIn("ignore acknowledgements", system_prompt[1])
         self.assertIn("online store for handmade home decor", transcript[1])
+
+    def test_email_handoff_generates_subject_and_body_from_client_interest(self) -> None:
+        history = [
+            ("human", "I need a CRM for my sales team."),
+            ("assistant", "How many team members will use it?"),
+            ("human", "About twelve."),
+        ]
+        with (
+            patch("devtechnoz_rag.rag_chat.load_dotenv"),
+            patch.dict(os.environ, {"GROQ_API_KEY": "test-key"}, clear=True),
+            patch("devtechnoz_rag.rag_chat.ChatGroq") as chat_groq,
+        ):
+            chat_groq.return_value.invoke.return_value = SimpleNamespace(
+                content=json.dumps({
+                    "subject": "CRM inquiry for a 12 person sales team",
+                    "body": "Hi DevTechNoz team,\n\nI need a CRM for about twelve sales team members. Could you help me discuss the requirements?",
+                })
+            )
+
+            email = generate_email_handoff(history)
+
+        self.assertEqual(email["subject"], "CRM inquiry for a 12 person sales team")
+        self.assertIn("twelve sales team members", email["body"])
+        call_kwargs = chat_groq.call_args.kwargs
+        self.assertEqual(call_kwargs["model"], DEFAULT_MODEL)
+        self.assertEqual(call_kwargs["max_tokens"], 1200)
+        self.assertFalse(call_kwargs["streaming"])
 
     def test_completed_exchanges_persist_and_reload(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

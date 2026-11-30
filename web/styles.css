@@ -1198,6 +1198,12 @@ input:focus-visible {
   pointer-events: none;
 }
 
+.message-bubble .email-handoff-button {
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.04);
+  color: #d7dfdc;
+}
+
 .message-bubble .whatsapp-handoff-notice {
   display: block;
   margin-top: 8px;

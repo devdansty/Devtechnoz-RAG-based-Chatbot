@@ -97,8 +97,26 @@ function whatsappUrl(message) {
   return `https://wa.me/923091404002?text=${encodeURIComponent(message)}`;
 }
 
+function gmailComposeUrl(subject, body) {
+  const params = new URLSearchParams({
+    view: "cm",
+    fs: "1",
+    to: "info@devtechnoz.com",
+    su: subject,
+    body,
+  });
+  return `https://mail.google.com/mail/?${params}`;
+}
+
 function fallbackWhatsAppMessage() {
   return "Hi, I have a few questions about my recent conversation. Could someone from DevTechNoz help me with the next steps?";
+}
+
+function fallbackEmail() {
+  return {
+    subject: "DevTechNoz project inquiry",
+    body: "Hi DevTechNoz team,\n\nI would like to discuss a project based on my recent conversation. Could you help me with the next steps?",
+  };
 }
 
 async function requestWhatsAppMessage() {
@@ -115,6 +133,27 @@ async function requestWhatsAppMessage() {
     throw new Error("The server returned an invalid WhatsApp message.");
   }
   return payload.message.trim();
+}
+
+async function requestEmail() {
+  const response = await fetch("/api/chat/email-handoff", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ history: recentHistory() }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload.error || `Email request failed (${response.status}).`);
+  }
+  if (
+    typeof payload.subject !== "string"
+    || !payload.subject.trim()
+    || typeof payload.body !== "string"
+    || !payload.body.trim()
+  ) {
+    throw new Error("The server returned an invalid email.");
+  }
+  return { subject: payload.subject.trim(), body: payload.body.trim() };
 }
 
 function showWhatsAppNotice(bubble, message) {
@@ -173,19 +212,78 @@ function configureWhatsAppLink(link, bubble) {
   });
 }
 
+function configureEmailLink(link, bubble) {
+  const fallback = fallbackEmail();
+  link.href = gmailComposeUrl(fallback.subject, fallback.body);
+  link.addEventListener("click", async (event) => {
+    if (link.dataset.emailReady === "true") return;
+    event.preventDefault();
+    if (link.dataset.emailRequesting === "true") return;
+
+    const emailWindow = window.open("about:blank", "_blank");
+    if (!emailWindow) {
+      link.href = gmailComposeUrl(fallback.subject, fallback.body);
+      link.dataset.emailReady = "true";
+      showWhatsAppNotice(
+        bubble,
+        "Your browser blocked the new tab. Click the email link again to open a basic Gmail draft.",
+      );
+      return;
+    }
+
+    emailWindow.opener = null;
+    const originalText = link.textContent;
+    link.dataset.emailRequesting = "true";
+    link.setAttribute("aria-busy", "true");
+    link.textContent = "Preparing email...";
+    try {
+      const email = await requestEmail();
+      link.href = gmailComposeUrl(email.subject, email.body);
+      link.dataset.emailReady = "true";
+      if (!emailWindow.closed) emailWindow.location.href = link.href;
+    } catch (error) {
+      console.error("Could not personalize the email:", error);
+      link.href = gmailComposeUrl(fallback.subject, fallback.body);
+      link.dataset.emailReady = "true";
+      if (!emailWindow.closed) emailWindow.location.href = link.href;
+      showWhatsAppNotice(
+        bubble,
+        "A personalized email could not be prepared. A basic Gmail draft was opened instead.",
+      );
+    } finally {
+      link.dataset.emailRequesting = "false";
+      link.removeAttribute("aria-busy");
+      link.textContent = originalText;
+    }
+  });
+}
+
 function appendWhatsAppHandoff(bubble, text, question) {
   const mentionsPerson = /\b(?:real person|human(?: agent| support)?|live agent|representative|support team|someone from our team|our team)\b/i.test(text);
   const mentionsContact = /\b(?:WhatsApp|talk|speak|chat|connect|continue|message|contact|reach out)\b/i.test(text);
   const includesBusinessWhatsApp = /\bWhatsApp\b/i.test(text)
     && /\+?92[\s().-]*309[\s().-]*1404[\s().-]*002/.test(text);
-  if (!question || ((!mentionsPerson || !mentionsContact) && !includesBusinessWhatsApp)) return;
+  const includesEmail = /\b(?:email|e mail)\b/i.test(text)
+    && /\b(?:info|contact)@devtechnoz\.com\b/i.test(text);
+  if (!question || ((!mentionsPerson || !mentionsContact) && !includesBusinessWhatsApp && !includesEmail)) return;
 
   const button = document.createElement("a");
   button.className = "whatsapp-handoff-button";
   button.textContent = "Continue on WhatsApp with a real person";
   button.setAttribute("aria-label", "Continue this conversation on WhatsApp with a real person");
-  configureWhatsAppLink(button, bubble);
-  bubble.append(button);
+  if (includesBusinessWhatsApp || mentionsContact) {
+    configureWhatsAppLink(button, bubble);
+    bubble.append(button);
+  }
+
+  if (includesEmail || mentionsContact) {
+    const emailButton = document.createElement("a");
+    emailButton.className = "whatsapp-handoff-button email-handoff-button";
+    emailButton.textContent = "Continue by email";
+    emailButton.setAttribute("aria-label", "Continue this conversation by email");
+    configureEmailLink(emailButton, bubble);
+    bubble.append(emailButton);
+  }
 }
 
 async function restoreSavedConversation() {

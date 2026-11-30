@@ -28,7 +28,11 @@ from .chat_history_store import (
     save_exchange,
 )
 from .paths import PROJECT_ROOT, WEB_DIR
-from .rag_chat import generate_whatsapp_handoff_message, stream_answer
+from .rag_chat import (
+    generate_email_handoff,
+    generate_whatsapp_handoff_message,
+    stream_answer,
+)
 
 
 MAX_REQUEST_BYTES = 32_000
@@ -155,6 +159,9 @@ class ChatRequestHandler(SimpleHTTPRequestHandler):
         if path == "/api/chat/handoff":
             self._post_whatsapp_handoff()
             return
+        if path == "/api/chat/email-handoff":
+            self._post_email_handoff()
+            return
         if path != "/api/chat":
             self._send_json(404, {"error": "Not found."})
             return
@@ -240,6 +247,24 @@ class ChatRequestHandler(SimpleHTTPRequestHandler):
             self._send_json(502, {"error": str(error)})
             return
         self._send_json(200, {"message": message})
+
+    def _post_email_handoff(self) -> None:
+        payload = self._read_json_payload()
+        if payload is None:
+            return
+        history, history_error = self._parse_history(payload.get("history", []))
+        if history_error is not None:
+            self._send_json(400, {"error": history_error})
+            return
+        if not history:
+            self._send_json(400, {"error": "Conversation history is required."})
+            return
+        try:
+            email = generate_email_handoff(history)
+        except (GroqError, ValueError, RuntimeError) as error:
+            self._send_json(502, {"error": str(error)})
+            return
+        self._send_json(200, email)
 
     def _read_json_payload(self) -> dict[str, Any] | None:
         try:
