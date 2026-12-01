@@ -881,9 +881,9 @@ input:focus-visible {
   right: 25px;
   bottom: 103px;
   display: flex;
-  width: min(390px, calc(100vw - 32px));
-  height: min(640px, calc(100dvh - 130px));
-  min-height: min(440px, calc(100dvh - 130px));
+  width: min(410px, calc(100vw - 32px));
+  height: min(660px, calc(100dvh - 130px));
+  min-height: min(460px, calc(100dvh - 130px));
   flex-direction: column;
   overflow: hidden;
   border: 1px solid rgba(112, 220, 190, 0.22);
@@ -1386,8 +1386,8 @@ input:focus-visible {
     right: 8px;
     bottom: 83px;
     width: calc(100vw - 16px);
-    height: min(650px, calc(100dvh - 96px));
-    min-height: min(390px, calc(100dvh - 96px));
+    height: min(670px, calc(100dvh - 96px));
+    min-height: min(410px, calc(100dvh - 96px));
     border-radius: 16px;
   }
 }
