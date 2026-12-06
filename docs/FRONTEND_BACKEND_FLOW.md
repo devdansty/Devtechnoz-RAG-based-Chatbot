@@ -38,19 +38,22 @@ Browser JavaScript
   | JSON: question + recent history + conversation ID
   v
 Python web server
-  | validates the request
+  | validates request shape and Pydantic safety rules
   v
 stream_answer()
-  |-- direct FAQ match? return the prepared answer
+  |-- validate question and recent history
+  |-- direct FAQ match? validate and return the prepared answer
   |
   +-- otherwise retrieve_chunks()
   |     | Pinecone search over-fetches candidates
   |     + MMR selects relevant, less-repetitive chunks
   |
-  +-- ChatGroq streams a response using the retrieved context
+  +-- Pydantic filters unsafe retrieved records
+  +-- ChatGroq generates a response using the remaining context
+  +-- Pydantic validates the complete response before release
   |
   v
-Server sends text/event-stream events as chunks arrive
+Server sends validated text/event-stream message events
   | event: message
   | event: done (or event: error)
   v
@@ -67,19 +70,21 @@ Browser reads each event and updates the assistant message
 2. The browser keeps a random conversation ID in local storage. On page load it
    requests the most recent 20 saved messages for that ID. On submit, it sends
    the new question, that ID, and up to 20 recent messages to `POST /api/chat`.
-3. [`web_frontend.py`](../src/devtechnoz_rag/web_frontend.py) validates the
-   question and history. It returns an HTTP `text/event-stream` response and
-   calls `stream_answer()`.
-4. [`rag_chat.py`](../src/devtechnoz_rag/rag_chat.py) checks for a direct FAQ
-   answer. Otherwise, it sends the question (and recent context) to
+3. [`web_frontend.py`](../src/devtechnoz_rag/web_frontend.py) validates request
+   shape, length, roles, and history budgets. It returns an HTTP
+   `text/event-stream` response and calls `stream_answer()`.
+4. [`rag_chat.py`](../src/devtechnoz_rag/rag_chat.py) applies Pydantic-backed
+   input and history checks, then checks for a direct FAQ answer. Otherwise, it
+   sends the question (and recent context) to
    [`retrieval_pipline.py`](../src/devtechnoz_rag/retrieval_pipline.py).
 5. Retrieval searches Pinecone, gets extra candidates, and applies MMR to select
-   a relevant and diverse set of chunks. Those chunks are included in the
-   prompt sent to Groq.
-6. As Groq produces text chunks, Python sends each one as an SSE `message`
-   event and flushes it to the browser. The browser reads the response stream
-   and appends the received text to the assistant message. These are provider
-   text chunks, not guaranteed one-character events.
+   a relevant and diverse set of chunks. Pydantic-backed checks remove records
+   containing known instruction-override or credential patterns. The remaining
+   chunks are included in the prompt as untrusted reference data.
+6. Groq generates the answer, which the backend buffers until the complete
+   response passes output checks for empty/oversized content, prompt-leak
+   markers, and credential patterns. Only then does Python send the text as SSE
+   `message` events. The browser appends those validated chunks to the answer.
 7. When generation finishes, Python sends a `done` event. If a handled error
    occurs, it sends an `error` event for the browser to display.
 8. When PostgreSQL is configured, Python saves each completed question-and-answer
@@ -87,9 +92,16 @@ Browser reads each event and updates the assistant message
    list, read, and delete transcripts.
 9. When a visitor selects a WhatsApp handoff link, the browser sends up to 20
    recent messages to `POST /api/chat/handoff`. The backend asks Groq to draft
-   a concise message from the visitor's stated interests and returns it for the
-   browser to prefill in WhatsApp. If generation fails, the visitor gets a
-   basic fallback message instead.
+   a concise message from the visitor's stated interests and validates its
+   length and content before returning it for the browser to prefill in
+   WhatsApp. If generation fails, the visitor gets a basic fallback message
+   instead.
+
+The safety checks are implemented in
+[`guardrails.py`](../src/devtechnoz_rag/guardrails.py). They are deterministic
+Pydantic validations and targeted patterns, not a classifier or a guarantee
+against every prompt-injection variant. Ragas is used separately by the
+optional live evaluation command; it is not called for every chat request.
 
 The browser sends recent messages as model context, while PostgreSQL stores the
 complete website transcript. These are separate from terminal chat history,

@@ -1,8 +1,8 @@
 # Devtechnoz-RAG-based-Chatbot
 
 A Pinecone-backed retrieval-augmented chat application with a Groq-powered
-terminal interface, streaming web chat, and optional PostgreSQL transcript
-storage.
+terminal interface, validated server-sent-event web chat, and optional
+PostgreSQL transcript storage.
 
 Try the deployed chatbot at [devtechnoz-chatbot.up.railway.app](https://devtechnoz-chatbot.up.railway.app).
 
@@ -15,20 +15,24 @@ Try the deployed chatbot at [devtechnoz-chatbot.up.railway.app](https://devtechn
 | [`data/devtechnoz_chatbot_knowledge_base.txt`](./data/devtechnoz_chatbot_knowledge_base.txt) | Company facts ingested into Pinecone for retrieval. |
 | [`docs/`](./docs/) | Project-specific guides. |
 | [`docs/FRONTEND_BACKEND_FLOW.md`](./docs/FRONTEND_BACKEND_FLOW.md) | Explains browser requests, the Python server, Pinecone retrieval, and Groq streaming. |
+| [`docs/INTERVIEW_GUIDE.md`](./docs/INTERVIEW_GUIDE.md) | Explains the project architecture, ingestion, MMR, tests, evaluations, safeguards, and interview talking points. |
 | [`src/`](./src/) | Python source package root. |
 | [`src/devtechnoz_rag/`](./src/devtechnoz_rag/) | Application modules. |
 | [`src/devtechnoz_rag/__init__.py`](./src/devtechnoz_rag/__init__.py) | Marks the application package. |
 | [`src/devtechnoz_rag/paths.py`](./src/devtechnoz_rag/paths.py) | Defines shared project, data, history, and web paths. |
 | [`src/devtechnoz_rag/conversation_history.py`](./src/devtechnoz_rag/conversation_history.py) | Saves and loads terminal chat sessions as JSON. |
-| [`src/devtechnoz_rag/ingestion_pipline.py`](./src/devtechnoz_rag/ingestion_pipline.py) | Splits the knowledge base and uploads it to Pinecone. |
+| [`src/devtechnoz_rag/ingestion_pipline.py`](./src/devtechnoz_rag/ingestion_pipline.py) | Parses structured knowledge records and uploads them to Pinecone. |
 | [`src/devtechnoz_rag/retrieval_pipline.py`](./src/devtechnoz_rag/retrieval_pipline.py) | Searches Pinecone and ranks diverse results with MMR. |
+| [`src/devtechnoz_rag/guardrails.py`](./src/devtechnoz_rag/guardrails.py) | Applies Pydantic checks to visitor input, chat history, retrieved records, and completed model output. |
 | [`src/devtechnoz_rag/rag_chat.py`](./src/devtechnoz_rag/rag_chat.py) | Builds the RAG prompt and streams Groq answers for terminal chat. |
 | [`src/devtechnoz_rag/web_frontend.py`](./src/devtechnoz_rag/web_frontend.py) | Serves the website, streaming chat API, and protected transcript admin API. |
 | [`src/devtechnoz_rag/chat_history_store.py`](./src/devtechnoz_rag/chat_history_store.py) | Persists website conversations in PostgreSQL. |
 | [`tests/`](./tests/) | Automated unit and HTTP endpoint tests. |
 | [`tests/test_conversation_history.py`](./tests/test_conversation_history.py) | Covers session persistence and history-aware answers. |
 | [`tests/test_retrieval_pipline.py`](./tests/test_retrieval_pipline.py) | Covers Pinecone result selection and MMR diversity. |
+| [`tests/test_guardrails.py`](./tests/test_guardrails.py) | Covers unsafe input/context rejection and output validation before release. |
 | [`tests/test_web_frontend.py`](./tests/test_web_frontend.py) | Covers the streaming endpoint and server configuration. |
+| [`evals/`](./evals/) | Phrase, expected-document, and optional Ragas quality checks for key questions. |
 | [`web/`](./web/) | Static test frontend served by the Python web module. |
 | [`web/index.html`](./web/index.html) | Page structure and chat interface elements. |
 | [`web/styles.css`](./web/styles.css) | Responsive layout and visual styling. |
@@ -69,7 +73,7 @@ Start the terminal chat:
 python -m devtechnoz_rag.rag_chat
 ```
 
-Start the test frontend and floating streaming chat:
+Start the test frontend and floating chat:
 
 ```powershell
 python -m devtechnoz_rag.web_frontend
@@ -143,4 +147,27 @@ and complete the official-site integration.
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+Run the live RAG evaluations after configuring Pinecone and Groq credentials:
+
+```powershell
+python -m devtechnoz_rag.evaluations
+```
+
+Select one or more cases by adding repeated `--case <id>` options. Phrase and
+expected-document checks run without the evaluation extra. To run Ragas
+faithfulness, factual-correctness, and context-precision metrics, install the
+optional dependency and include `--ragas`:
+
+```powershell
+python -m pip install -e ".[eval]"
+python -m devtechnoz_rag.evaluations --ragas
+```
+
+The Ragas run uses Groq as an LLM judge and calls the configured RAG providers,
+so it may incur provider usage. It can use `GROQ_EVAL_MODEL` separately from
+`GROQ_MODEL`. Metric pass thresholds can be configured with
+`RAGAS_MIN_FAITHFULNESS`, `RAGAS_MIN_FACTUAL_CORRECTNESS`, and
+`RAGAS_MIN_CONTEXT_PRECISION`. These model-judged metrics are quality signals,
+not a substitute for reviewed references or human assessment.
 

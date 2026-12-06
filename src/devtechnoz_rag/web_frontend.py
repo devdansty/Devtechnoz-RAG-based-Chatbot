@@ -27,6 +27,11 @@ from .chat_history_store import (
     load_recent_messages,
     save_exchange,
 )
+from .guardrails import (
+    GuardrailViolation,
+    validate_history,
+    validate_visitor_message,
+)
 from .paths import PROJECT_ROOT, WEB_DIR
 from .rag_chat import (
     generate_email_handoff,
@@ -38,6 +43,7 @@ from .rag_chat import (
 MAX_REQUEST_BYTES = 32_000
 MAX_QUESTION_LENGTH = 2_000
 MAX_HISTORY_MESSAGES = 20
+MAX_HISTORY_CHARACTERS = 16_000
 ADMIN_CONVERSATIONS_PAGE_SIZE = 100
 CONTENT_SECURITY_POLICY = (
     "default-src 'self'; style-src 'self'; script-src 'self'; "
@@ -186,6 +192,12 @@ class ChatRequestHandler(SimpleHTTPRequestHandler):
         if history_error is not None:
             self._send_json(400, {"error": history_error})
             return
+        try:
+            question = validate_visitor_message(question)
+            history = validate_history(history)
+        except GuardrailViolation as error:
+            self._send_json(400, {"error": str(error)})
+            return
 
         database_url = self._database_url()
         raw_conversation_id = payload.get("conversation_id")
@@ -242,6 +254,11 @@ class ChatRequestHandler(SimpleHTTPRequestHandler):
             self._send_json(400, {"error": "Conversation history is required."})
             return
         try:
+            history = validate_history(history)
+        except GuardrailViolation as error:
+            self._send_json(400, {"error": str(error)})
+            return
+        try:
             message = generate_whatsapp_handoff_message(history)
         except (GroqError, ValueError, RuntimeError) as error:
             self._send_json(502, {"error": str(error)})
@@ -258,6 +275,11 @@ class ChatRequestHandler(SimpleHTTPRequestHandler):
             return
         if not history:
             self._send_json(400, {"error": "Conversation history is required."})
+            return
+        try:
+            history = validate_history(history)
+        except GuardrailViolation as error:
+            self._send_json(400, {"error": str(error)})
             return
         try:
             email = generate_email_handoff(history)
@@ -364,6 +386,7 @@ class ChatRequestHandler(SimpleHTTPRequestHandler):
             return [], "Conversation history must be a list."
 
         messages: list[tuple[str, str]] = []
+        total_characters = 0
         for item in value[-MAX_HISTORY_MESSAGES:]:
             if not isinstance(item, list) or len(item) != 2:
                 return [], "Conversation history contains an invalid message."
@@ -374,6 +397,9 @@ class ChatRequestHandler(SimpleHTTPRequestHandler):
                 or not isinstance(content, str)
             ):
                 return [], "Conversation history contains an invalid message."
+            total_characters += len(content)
+            if total_characters > MAX_HISTORY_CHARACTERS:
+                return [], "Conversation history is too large."
             messages.append((role, content))
         return messages, None
 
