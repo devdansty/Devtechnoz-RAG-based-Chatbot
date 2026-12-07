@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import math
 import os
@@ -170,7 +171,7 @@ def _ragas_threshold(metric_name: str) -> float:
     return threshold
 
 
-def evaluate_with_ragas(
+async def _evaluate_with_ragas(
     case: EvaluationCase,
     answer: str,
     chunks: list[dict[str, object]],
@@ -219,12 +220,22 @@ def evaluate_with_ragas(
     scores: dict[str, float] = {}
     for metric_name, metric_input in metric_inputs.items():
         metric = metric_types[metric_name](llm=evaluator)
-        result = metric.score(**metric_input)
+        result = await metric.ascore(**metric_input)
         score = float(result.value)
         if not math.isfinite(score):
             raise RuntimeError(f"Ragas returned an invalid {metric_name} score.")
         scores[metric_name] = score
     return scores
+
+
+def evaluate_with_ragas(
+    case: EvaluationCase,
+    answer: str,
+    chunks: list[dict[str, object]],
+    evaluator: object,
+) -> dict[str, float]:
+    """Score one result synchronously with Ragas' async metrics."""
+    return asyncio.run(_evaluate_with_ragas(case, answer, chunks, evaluator))
 
 
 def _create_ragas_evaluator() -> object:
@@ -287,47 +298,55 @@ def main() -> None:
 
     failed_cases = 0
     evaluator = None
+    ragas_loop = None
     if args.ragas:
         evaluator = _create_ragas_evaluator()
+        ragas_loop = asyncio.new_event_loop()
 
-    for case in cases:
-        chunks: list[dict[str, object]] = []
-        try:
-            answer = answer_question(
-                case.question,
-                on_retrieval=chunks.extend,
-            )
-        except GuardrailViolation as error:
-            answer = str(error)
-        failures = evaluate_answer(case, answer)
-        failures.extend(evaluate_retrieval(case, chunks))
-        scores: dict[str, float] = {}
-        if args.ragas:
-            if evaluator is None:
-                raise RuntimeError("The Ragas evaluator was not initialized.")
-            scores = evaluate_with_ragas(case, answer, chunks, evaluator)
-            for metric_name, score in scores.items():
-                threshold = _ragas_threshold(metric_name)
-                if score < threshold:
-                    failures.append(
-                        f"{metric_name} score {score:.3f} is below "
-                        f"the {threshold:.3f} threshold"
-                    )
-        if failures:
-            failed_cases += 1
-            print(f"FAIL {case.case_id}")
-            for failure in failures:
-                print(f"  {failure}")
-        else:
-            print(f"PASS {case.case_id}")
-        if scores:
-            print(
-                "  Ragas: "
-                + ", ".join(
-                    f"{metric_name}={score:.3f}"
-                    for metric_name, score in sorted(scores.items())
+    try:
+        for case in cases:
+            chunks: list[dict[str, object]] = []
+            try:
+                answer = answer_question(
+                    case.question,
+                    on_retrieval=chunks.extend,
                 )
-            )
+            except GuardrailViolation as error:
+                answer = str(error)
+            failures = evaluate_answer(case, answer)
+            failures.extend(evaluate_retrieval(case, chunks))
+            scores: dict[str, float] = {}
+            if args.ragas:
+                if evaluator is None or ragas_loop is None:
+                    raise RuntimeError("The Ragas evaluator was not initialized.")
+                scores = ragas_loop.run_until_complete(
+                    _evaluate_with_ragas(case, answer, chunks, evaluator)
+                )
+                for metric_name, score in scores.items():
+                    threshold = _ragas_threshold(metric_name)
+                    if score < threshold:
+                        failures.append(
+                            f"{metric_name} score {score:.3f} is below "
+                            f"the {threshold:.3f} threshold"
+                        )
+            if failures:
+                failed_cases += 1
+                print(f"FAIL {case.case_id}")
+                for failure in failures:
+                    print(f"  {failure}")
+            else:
+                print(f"PASS {case.case_id}")
+            if scores:
+                print(
+                    "  Ragas: "
+                    + ", ".join(
+                        f"{metric_name}={score:.3f}"
+                        for metric_name, score in sorted(scores.items())
+                    )
+                )
+    finally:
+        if ragas_loop is not None:
+            ragas_loop.close()
 
     passed_cases = len(cases) - failed_cases
     print(f"Result: {passed_cases}/{len(cases)} evaluations passed.")
