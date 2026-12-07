@@ -86,7 +86,7 @@ class EvaluationTests(unittest.TestCase):
             def __init__(self, **kwargs: object) -> None:
                 self.kwargs = kwargs
 
-            def score(self, **kwargs: object) -> SimpleNamespace:
+            async def ascore(self, **kwargs: object) -> SimpleNamespace:
                 return SimpleNamespace(value=0.9)
 
         ragas_module = ModuleType("ragas")
